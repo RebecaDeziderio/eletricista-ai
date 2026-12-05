@@ -1,430 +1,242 @@
 "use client";
 
-import React, { useState } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 
-interface ResultadoOrcamento {
-  levantamentoMateriais: {
-    cabos: string[];
-    protecaoEComando: string[];
-    consumiveis: string[];
-    alertasTecnicos: string[];
-  };
-  tempoEComplexidade: {
-    nivel: string;
-    tempoEstimado: string;
-    fatoresCriticos: string[];
-  };
-  propostaOrcamento: {
-    resumoEscopo: string;
-    condicoesExecucao: string[];
-    ressalvasCliente: string[];
-  };
+/* ===== PREÇOS DE EXEMPLO (R$) - ajuste conforme sua região ===== */
+const CABO: Record<number, number> = { 1.5: 2.2, 2.5: 3.5, 4: 5.8, 6: 8.5, 10: 15, 16: 24, 25: 38 };
+const PRECO = {
+  disjuntor1P: 18, disjuntor2P: 55, dr: 180, tomada: 22, luz: 15,
+  intSimples: 18, intDuplo: 28, intParalelo: 22,
+  exaustor: 160, ducha: 220, espelho: 350, toalheiro: 400,
+  eletroduto: 6, consumiveis: 40,
+  maoPonto: 60, maoCircuito: 120, maoMetro: 8,
+};
+
+/* Capacidade de condução (A): cobre/PVC, método B1, 2 condutores carregados */
+const AMPACIDADE: [number, number][] = [[1.5, 17.5], [2.5, 24], [4, 32], [6, 41], [10, 57], [16, 76], [25, 101]];
+const DISJUNTORES = [10, 16, 20, 25, 32, 40, 50, 63, 70, 80];
+
+function dimensionar(va: number, tensao: number, metros: number, secaoMin: number) {
+  const corrente = va / tensao;
+  const disjuntor = DISJUNTORES.find((d) => d >= corrente);
+  if (!disjuntor) return null;
+  for (const [secao, iz] of AMPACIDADE) {
+    const queda = ((2 * metros * corrente * 0.0214) / secao / tensao) * 100;
+    if (secao >= secaoMin && iz >= disjuntor && queda <= 4) return { corrente, disjuntor, secao, queda };
+  }
+  return null;
 }
 
-function gerarOrcamentoLocal(dados: {
-  tensao: number;
-  potenciaChuveiro: number;
-  distanciaQdc: number;
-  tomadas: number;
-  pontosLuz: number;
-  interruptor: string;
-  extras: string[];
-  conduites: string;
-}): ResultadoOrcamento {
-  const corrente = dados.potenciaChuveiro / (dados.tensao || 220);
+type Dados = {
+  tensao: number; distancia: number; chuveiro: boolean; potencia: number; exclusivo: boolean;
+  tomadas: number; luzes: number; interruptor: string;
+  exaustor: boolean; ducha: boolean; espelho: boolean; toalheiro: boolean; conduite: string;
+};
+type Item = { nome: string; qtd: number; un: string; preco: number };
 
-  let bitolaChuveiro = "4 mm²";
-  let disjuntorChuveiro = "32A bipolar";
-  if (corrente > 36) {
-    bitolaChuveiro = "10 mm²";
-    disjuntorChuveiro = "50A bipolar";
-  } else if (corrente > 28) {
-    bitolaChuveiro = "6 mm²";
-    disjuntorChuveiro = "40A bipolar";
-  }
-
-  const distanciaBase = Math.max(dados.distanciaQdc || 8, 4);
-  const metragemChuveiro = Math.ceil(distanciaBase * 2 * 1.15);
-  const pontosSecundarios =
-    Math.max(dados.tomadas, 0) +
-    Math.max(dados.pontosLuz, 0) +
-    dados.extras.length;
-  const metragemCircuitos = Math.ceil(
-    (distanciaBase * 1.5 + pontosSecundarios * 4) * 1.15
-  );
-
-  const obstruido = dados.conduites.toLowerCase().includes("obstru");
-  const nivel = obstruido
-    ? "Alta"
-    : dados.extras.length >= 2
-      ? "Média"
-      : "Baixa";
-
-  const tempoEstimado = obstruido
-    ? "1 a 2 diárias (8h a 16h)"
-    : nivel === "Média"
-      ? "6h a 10h (1 diária)"
-      : "4h a 6h";
-
-  return {
-    levantamentoMateriais: {
-      cabos: [
-        `Cabo flexível ${bitolaChuveiro} (fase e neutro) — ~${metragemChuveiro} m cada (inclui 15% de margem)`,
-        `Cabo flexível ${bitolaChuveiro} verde/amarelo (terra) — ~${metragemChuveiro} m (inclui 15% de margem)`,
-        `Cabo flexível 2,5 mm² (tomadas TUG, iluminação e retorno) — ~${metragemCircuitos} m (inclui 15% de margem)`,
-      ],
-      protecaoEComando: [
-        `Disjuntor termomagnético ${disjuntorChuveiro} para circuito exclusivo do chuveiro (${dados.potenciaChuveiro}W / ${dados.tensao}V)`,
-        "Interruptor DR (30 mA) para proteção em área molhada conforme NBR 5410",
-        "Disjuntor monopolar de 16A ou 20A para tomadas e iluminação do banheiro",
-        `${dados.tomadas} tomada(s) 2P+T, ${dados.pontosLuz} ponto(s) de luz e interruptor (${dados.interruptor})`,
-      ],
-      consumiveis: [
-        "Fita isolante antichama e conectores de derivação/torção",
-        "Sonda passa-fio e gel lubrificante para passagem de cabos",
-        "Anilhas de identificação, abraçadeiras e buchas/parafusos",
-      ],
-      alertasTecnicos: [
-        "Manter circuito exclusivo do QDC até o chuveiro sem emendas no percurso (NBR 5410).",
-        "Garantir aterramento e proteção DR em área molhada.",
-        obstruido
-          ? "Atenção: conduítes obstruídos ou danificados podem exigir abertura localizada na parede."
-          : "Verificar espaço livre e barramento no QDC antes da instalação.",
-      ],
-    },
-    tempoEComplexidade: {
-      nivel,
-      tempoEstimado,
-      fatoresCriticos: [
-        `Estado dos conduítes: ${dados.conduites}`,
-        `Distância até o QDC: ${dados.distanciaQdc} m`,
-        `Equipamentos extras selecionados: ${
-          dados.extras.length > 0 ? dados.extras.join(", ") : "Nenhum"
-        }`,
-      ],
-    },
-    propostaOrcamento: {
-      resumoEscopo: `Troca de fiação do banheiro (${dados.tensao}V, chuveiro de ${dados.potenciaChuveiro}W), dimensionada segundo a NBR 5410 com margem de 15% de segurança e previsão de proteção DR e aterramento.`,
-      condicoesExecucao: [
-        "Desligamento seguro da energia e teste de ausência de tensão antes de iniciar.",
-        "Lançamento da nova fiação, conexões no QDC/pontos e testes finais de funcionamento.",
-        "Organização e limpeza básica do local após a conclusão.",
-      ],
-      ressalvasCliente: [
-        "Quebra de piso/azulejo ou alvenaria por conduíte totalmente bloqueado não está incluída sem avaliação prévia.",
-        "Troca de quadro geral ou adequações estruturais fora do escopo são orçadas à parte.",
-      ],
-    },
+function calcular(d: Dados) {
+  const itens: Item[] = [];
+  const avisos: string[] = [];
+  const circuitos: { nome: string; corrente: number; disjuntor: number; secao: number; queda: number }[] = [];
+  const add = (nome: string, qtd: number, un: string, preco: number) => {
+    if (qtd > 0) itens.push({ nome, qtd, un, preco });
   };
-}
+  const metros = Math.ceil(d.distancia * 1.1);
 
-const OPCOES_EXTRAS = [
-  "Exaustor",
-  "Ducha higiênica elétrica",
-  "Espelho com LED",
-  "Aquecedor de toalhas",
-];
-
-export default function HomePage() {
-  const [tensao, setTensao] = useState<number>(220);
-  const [potenciaChuveiro, setPotenciaChuveiro] = useState<number>(6800);
-  const [distanciaQdc, setDistanciaQdc] = useState<number>(10);
-  const [tomadas, setTomadas] = useState<number>(1);
-  const [pontosLuz, setPontosLuz] = useState<number>(1);
-  const [interruptor, setInterruptor] = useState<string>("Simples");
-  const [extras, setExtras] = useState<string[]>(["Ducha higiênica elétrica"]);
-  const [conduites, setConduites] = useState<string>(
-    "Obstruídos ou danificados (risco de quebra)"
-  );
-  const [resultado, setResultado] = useState<ResultadoOrcamento | null>(null);
-  const [erro, setErro] = useState<string | null>(null);
-
-  function toggleExtra(item: string) {
-    setExtras((prev) =>
-      prev.includes(item) ? prev.filter((x) => x !== item) : [...prev, item]
-    );
-  }
-
-  function handleGerar(e: React.FormEvent) {
-    e.preventDefault();
-    setErro(null);
-
-    try {
-      const orcamento = gerarOrcamentoLocal({
-        tensao,
-        potenciaChuveiro,
-        distanciaQdc,
-        tomadas,
-        pontosLuz,
-        interruptor,
-        extras,
-        conduites,
-      });
-      setResultado(orcamento);
-    } catch {
-      setErro("Não foi possível gerar o orçamento. Confira os campos preenchidos.");
+  const circuito = (nome: string, va: number, secaoMin: number) => {
+    const r = dimensionar(va, d.tensao, d.distancia, secaoMin);
+    if (!r) {
+      avisos.push(`${nome}: carga ou distância fora do limite deste simulador. Consulte um profissional.`);
+      return false;
     }
+    circuitos.push({ nome, ...r });
+    const vivos = d.tensao === 220 ? "fases" : "fase e neutro";
+    add(`Cabo ${r.secao} mm² (${vivos}) - ${nome}`, metros * 2, "m", CABO[r.secao]);
+    add(`Cabo ${r.secao} mm² verde (terra) - ${nome}`, metros, "m", CABO[r.secao]);
+    add(`Disjuntor ${d.tensao === 220 ? "bipolar" : "monopolar"} ${r.disjuntor} A - ${nome}`, 1, "un",
+      d.tensao === 220 ? PRECO.disjuntor2P : PRECO.disjuntor1P);
+    return true;
+  };
+
+  const vaLuz = d.luzes * 100 + (d.exaustor ? 100 : 0) + (d.espelho ? 50 : 0);
+  if (vaLuz > 0) circuito("Iluminação", vaLuz, 1.5);
+
+  const vaTomadas = Math.min(d.tomadas, 3) * 600 + Math.max(d.tomadas - 3, 0) * 100 + (d.toalheiro ? 150 : 0);
+  if (vaTomadas > 0) circuito("Tomadas", vaTomadas, 2.5);
+
+  if (d.chuveiro) {
+    circuito("Chuveiro", d.potencia, 4);
+    if (!d.exclusivo) avisos.push("O chuveiro exige circuito exclusivo (NBR 5410). Ele foi incluído no orçamento.");
+    if (d.tensao === 127) avisos.push("Chuveiro em 127 V gera corrente muito alta. Avalie a possibilidade de usar 220 V.");
   }
+  if (d.ducha) {
+    circuito("Ducha higiênica", 4600, 4);
+    avisos.push("Ducha higiênica calculada com 4.600 W. Confirme a potência no manual do aparelho.");
+  }
+
+  if (circuitos.length > 0) {
+    const maior = Math.max(...circuitos.map((c) => c.disjuntor));
+    // um DR por circuito, com corrente nominal igual ou superior à do disjuntor
+    circuitos.forEach((c) => {
+      const nominal = [25, 40, 63, 80].find((n) => n >= c.disjuntor)!;
+      add(`DR 30 mA ${nominal} A - ${c.nome}`, 1, "un", PRECO.dr);
+    });
+    if (maior >= 50) avisos.push("Verifique se o padrão de entrada e o QDC suportam esta carga.");
+  }
+
+  add("Tomada 2P+T completa", d.tomadas, "un", PRECO.tomada);
+  add("Ponto de luz (soquete/plafon)", d.luzes, "un", PRECO.luz);
+  if (d.luzes > 0) {
+    if (d.interruptor === "paralelo") add("Interruptor paralelo", 2, "un", PRECO.intParalelo);
+    else if (d.interruptor === "duplo") add("Interruptor duplo", 1, "un", PRECO.intDuplo);
+    else add("Interruptor simples", 1, "un", PRECO.intSimples);
+    const retornos = d.interruptor === "simples" ? 1 : d.interruptor === "duplo" ? 2 : 3;
+    add("Cabo 1,5 mm² (retornos, estimativa)", retornos * 6, "m", CABO[1.5]);
+  }
+  if (d.exaustor) add("Exaustor", 1, "un", PRECO.exaustor);
+  if (d.ducha) add("Ducha higiênica elétrica", 1, "un", PRECO.ducha);
+  if (d.espelho) add("Espelho com LED", 1, "un", PRECO.espelho);
+  if (d.toalheiro) add("Aquecedor de toalhas", 1, "un", PRECO.toalheiro);
+  if (d.conduite === "obstruido") {
+    add("Eletroduto novo", metros, "m", PRECO.eletroduto);
+    avisos.push("Conduítes obstruídos: quebra e acabamento de alvenaria não estão inclusos.");
+  }
+  if (circuitos.length > 0) add("Consumíveis (fita, conectores etc.)", 1, "vb", PRECO.consumiveis);
+
+  const fator = d.conduite === "obstruido" ? 1.7 : d.conduite === "dificil" ? 1.3 : 1;
+  const complexidade = fator === 1.7 ? "Alta" : fator === 1.3 ? "Média" : "Baixa";
+  const pontos = d.tomadas + d.luzes + [d.chuveiro, d.exaustor, d.ducha, d.espelho, d.toalheiro].filter(Boolean).length;
+  const materiais = itens.reduce((s, i) => s + i.qtd * i.preco, 0);
+  const mao = circuitos.length === 0 ? 0 :
+    (pontos * PRECO.maoPonto + circuitos.length * PRECO.maoCircuito + metros * PRECO.maoMetro) * fator;
+  return { itens, avisos, circuitos, complexidade, materiais, mao, total: materiais + mao };
+}
+
+const brl = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+const num = (v: number) => v.toLocaleString("pt-BR", { maximumFractionDigits: 1 });
+
+const CSS = `
+.app{max-width:760px;margin:0 auto;padding:24px 16px;font-family:system-ui,sans-serif;background:#fff;color:#16202e}
+.app h1{font-size:28px;font-weight:700;margin:0}
+.app h2{font-size:18px;font-weight:700;margin:20px 0 8px}
+.app fieldset{border:1px solid #d5dbe3;border-radius:10px;padding:14px;margin:14px 0}
+.app label{display:block;margin:8px 0}
+.app input[type=number],.app select{width:100%;padding:9px;border:1px solid #b8c1cd;border-radius:7px;background:#fff;color:#16202e}
+.app button{background:#0b5fff;color:#fff;border:0;border-radius:8px;padding:12px 18px;font-weight:600;cursor:pointer}
+.app table{width:100%;border-collapse:collapse;font-size:14px}
+.app th,.app td{border-bottom:1px solid #e1e6ed;padding:6px;text-align:left}
+.app .aviso{background:#fff6d6;border-radius:8px;padding:10px;margin:8px 0}
+.app .rolagem{overflow-x:auto}
+@media print{.app form,.app button{display:none}}
+`;
+
+const inicial: Dados = {
+  tensao: 127, distancia: 10, chuveiro: true, potencia: 5500, exclusivo: true,
+  tomadas: 2, luzes: 1, interruptor: "simples",
+  exaustor: false, ducha: false, espelho: false, toalheiro: false, conduite: "livre",
+};
+
+export default function Page() {
+  const [d, setD] = useState<Dados>(inicial);
+  const [res, setRes] = useState<ReturnType<typeof calcular> | null>(null);
+  const set = <K extends keyof Dados>(k: K, v: Dados[K]) => { setD({ ...d, [k]: v }); setRes(null); };
+
+  const enviar = (e: FormEvent) => { e.preventDefault(); setRes(calcular(d)); };
+
+  const numero = (k: "distancia" | "tomadas" | "luzes", rotulo: string, min: number, max: number) => (
+    <label>{rotulo}
+      <input type="number" required min={min} max={max} value={Number.isNaN(d[k]) ? "" : d[k]}
+        onChange={(e) => set(k, e.target.valueAsNumber)} />
+    </label>
+  );
+  const marcar = (k: "chuveiro" | "exclusivo" | "exaustor" | "ducha" | "espelho" | "toalheiro", rotulo: ReactNode) => (
+    <label><input type="checkbox" checked={d[k]} onChange={(e) => set(k, e.target.checked)} /> {rotulo}</label>
+  );
 
   return (
-    <main className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-8">
-      <div className="max-w-4xl mx-auto space-y-6">
-        <header className="space-y-1">
-          <h1 className="text-2xl md:text-3xl font-bold text-white">
-            OrçaElétrica — Levantamento e Orçamento (Banheiro)
-          </h1>
-          <p className="text-sm text-slate-400">
-            Cálculo técnico baseado na NBR 5410 com margem de 15% nos cabos.
-          </p>
-        </header>
+    <main className="app">
+      <style>{CSS}</style>
+      <h1>OrçaElétrica IA</h1>
+      <p>Levantamento de materiais, complexidade e proposta técnica para troca de fiação de banheiro.</p>
 
-        <form
-          onSubmit={handleGerar}
-          className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-5"
-        >
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div>
-              <label className="block text-sm font-medium mb-1">
-                Tensão (V)
-              </label>
-              <select
-                value={tensao}
-                onChange={(e) => setTensao(Number(e.target.value))}
-                className="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-white"
-              >
-                <option value={220}>220V</option>
-                <option value={127}>127V</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium mb-1">
-                Potência do chuveiro (W)
-              </label>
-              <select
-                value={potenciaChuveiro}
-                onChange={(e) => setPotenciaChuveiro(Number(e.target.value))}
-                className="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-white"
-              >
-                <option value={5500}>5.500W</option>
-                <option value={6800}>6.800W</option>
-                <option value={7500}>7.500W</option>
-                <option value={7800}>7.800W</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium mb-1">
-                Distância até o QDC (m)
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={200}
-                value={distanciaQdc}
-                onChange={(e) => setDistanciaQdc(Number(e.target.value))}
-                className="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-white"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div>
-              <label className="block text-sm font-medium mb-1">
-                Tomadas (TUG)
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={20}
-                value={tomadas}
-                onChange={(e) => setTomadas(Number(e.target.value))}
-                className="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-white"
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium mb-1">
-                Pontos de luz
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={20}
-                value={pontosLuz}
-                onChange={(e) => setPontosLuz(Number(e.target.value))}
-                className="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-white"
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium mb-1">
-                Interruptor
-              </label>
-              <select
-                value={interruptor}
-                onChange={(e) => setInterruptor(e.target.value)}
-                className="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-white"
-              >
-                <option value="Simples">Simples</option>
-                <option value="Paralelo (Tree-way)">Paralelo (Tree-way)</option>
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium mb-2">
-              Equipamentos extras
-            </label>
-            <div className="flex flex-wrap gap-2">
-              {OPCOES_EXTRAS.map((item) => {
-                const ativo = extras.includes(item);
-                return (
-                  <button
-                    key={item}
-                    type="button"
-                    onClick={() => toggleExtra(item)}
-                    className={`px-3 py-1.5 rounded-lg text-sm border transition ${
-                      ativo
-                        ? "bg-amber-500/20 border-amber-400 text-amber-300 font-medium"
-                        : "bg-slate-800 border-slate-700 text-slate-300"
-                    }`}
-                  >
-                    {item}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium mb-1">
-              Estado dos conduítes
-            </label>
-            <select
-              value={conduites}
-              onChange={(e) => setConduites(e.target.value)}
-              className="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-white"
-            >
-              <option value="Livres e passáveis">Livres e passáveis</option>
-              <option value="Parcialmente obstruídos">
-                Parcialmente obstruídos
-              </option>
-              <option value="Obstruídos ou danificados (risco de quebra)">
-                Obstruídos ou danificados (risco de quebra)
-              </option>
+      <form onSubmit={enviar}>
+        <fieldset>
+          <legend>1. Rede</legend>
+          <label>Tensão
+            <select value={d.tensao} onChange={(e) => set("tensao", Number(e.target.value))}>
+              <option value={127}>127 V</option><option value={220}>220 V</option>
             </select>
-          </div>
+          </label>
+          {numero("distancia", "Distância até o QDC (metros)", 1, 60)}
+        </fieldset>
+        <fieldset>
+          <legend>2. Chuveiro</legend>
+          {marcar("chuveiro", "Possui chuveiro elétrico")}
+          {d.chuveiro && <>
+            <label>Potência
+              <select value={d.potencia} onChange={(e) => set("potencia", Number(e.target.value))}>
+                {[5500, 6800, 7500, 7800].map((p) => <option key={p} value={p}>{p.toLocaleString("pt-BR")} W</option>)}
+              </select>
+            </label>
+            {marcar("exclusivo", "Circuito exclusivo até o QDC")}
+          </>}
+        </fieldset>
+        <fieldset>
+          <legend>3. Pontos</legend>
+          {numero("tomadas", "Tomadas (TUG)", 0, 10)}
+          {numero("luzes", "Pontos de luz", 0, 10)}
+          <label>Interruptor
+            <select value={d.interruptor} onChange={(e) => set("interruptor", e.target.value)}>
+              <option value="simples">Simples</option><option value="duplo">Duplo</option>
+              <option value="paralelo">Paralelo (three-way)</option>
+            </select>
+          </label>
+        </fieldset>
+        <fieldset>
+          <legend>4. Equipamentos extras</legend>
+          {marcar("exaustor", "Exaustor")}
+          {marcar("ducha", "Ducha higiênica elétrica")}
+          {marcar("espelho", "Espelho com LED")}
+          {marcar("toalheiro", "Aquecedor de toalhas")}
+        </fieldset>
+        <fieldset>
+          <legend>5. Conduítes</legend>
+          <select value={d.conduite} onChange={(e) => set("conduite", e.target.value)}>
+            <option value="livre">Livres e passáveis</option>
+            <option value="dificil">Com dificuldade de passagem</option>
+            <option value="obstruido">Obstruídos ou danificados</option>
+          </select>
+        </fieldset>
+        <button type="submit">Gerar Levantamento e Orçamento</button>
+      </form>
 
-          <button
-            type="submit"
-            className="w-full py-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold transition cursor-pointer"
-          >
-            Gerar Levantamento e Orçamento
-          </button>
-        </form>
-
-        {erro && (
-          <div className="p-4 rounded-lg bg-red-950/70 border border-red-700 text-red-200">
-            {erro}
-          </div>
-        )}
-
-        {resultado && (
-          <section className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-6">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-4">
-              <div>
-                <h2 className="text-xl font-bold text-white">
-                  Levantamento e Proposta Gerada
-                </h2>
-                <p className="text-sm text-slate-400">
-                  {resultado.propostaOrcamento.resumoEscopo}
-                </p>
-              </div>
-              <span className="px-3 py-1 rounded-full text-xs font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40">
-                Complexidade: {resultado.tempoEComplexidade.nivel} •{" "}
-                {resultado.tempoEComplexidade.tempoEstimado}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              <div className="space-y-2">
-                <h3 className="font-semibold text-amber-300">Cabos</h3>
-                <ul className="list-disc list-inside text-sm text-slate-200 space-y-1">
-                  {resultado.levantamentoMateriais.cabos.map((item, idx) => (
-                    <li key={idx}>{item}</li>
-                  ))}
-                </ul>
-              </div>
-
-              <div className="space-y-2">
-                <h3 className="font-semibold text-amber-300">
-                  Proteção e Comando
-                </h3>
-                <ul className="list-disc list-inside text-sm text-slate-200 space-y-1">
-                  {resultado.levantamentoMateriais.protecaoEComando.map(
-                    (item, idx) => (
-                      <li key={idx}>{item}</li>
-                    )
-                  )}
-                </ul>
-              </div>
-
-              <div className="space-y-2">
-                <h3 className="font-semibold text-amber-300">Consumíveis</h3>
-                <ul className="list-disc list-inside text-sm text-slate-200 space-y-1">
-                  {resultado.levantamentoMateriais.consumiveis.map(
-                    (item, idx) => (
-                      <li key={idx}>{item}</li>
-                    )
-                  )}
-                </ul>
-              </div>
-
-              <div className="space-y-2">
-                <h3 className="font-semibold text-amber-300">
-                  Alertas Técnicos
-                </h3>
-                <ul className="list-disc list-inside text-sm text-slate-200 space-y-1">
-                  {resultado.levantamentoMateriais.alertasTecnicos.map(
-                    (item, idx) => (
-                      <li key={idx}>{item}</li>
-                    )
-                  )}
-                </ul>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-4 border-t border-slate-800">
-              <div className="space-y-2">
-                <h3 className="font-semibold text-white">
-                  Condições de Execução
-                </h3>
-                <ul className="list-disc list-inside text-sm text-slate-300 space-y-1">
-                  {resultado.propostaOrcamento.condicoesExecucao.map(
-                    (item, idx) => (
-                      <li key={idx}>{item}</li>
-                    )
-                  )}
-                </ul>
-              </div>
-
-              <div className="space-y-2">
-                <h3 className="font-semibold text-white">
-                  Ressalvas ao Cliente
-                </h3>
-                <ul className="list-disc list-inside text-sm text-slate-300 space-y-1">
-                  {resultado.propostaOrcamento.ressalvasCliente.map(
-                    (item, idx) => (
-                      <li key={idx}>{item}</li>
-                    )
-                  )}
-                </ul>
-              </div>
-            </div>
-          </section>
-        )}
-      </div>
+      {res && (
+        <section aria-live="polite">
+          <h2>Proposta técnica</h2>
+          <p>Rede {d.tensao} V, {d.distancia} m até o QDC. Complexidade: <strong>{res.complexidade}</strong>.</p>
+          {res.avisos.map((a) => <p className="aviso" key={a}>{a}</p>)}
+          <h2>Circuitos</h2>
+          <div className="rolagem"><table>
+            <thead><tr><th>Circuito</th><th>Corrente</th><th>Cabo</th><th>Disjuntor</th><th>Queda de tensão</th></tr></thead>
+            <tbody>{res.circuitos.map((c) => (
+              <tr key={c.nome}><td>{c.nome}</td><td>{num(c.corrente)} A</td><td>{num(c.secao)} mm²</td>
+                <td>{c.disjuntor} A</td><td>{num(c.queda)}%</td></tr>
+            ))}</tbody>
+          </table></div>
+          <h2>Materiais</h2>
+          <div className="rolagem"><table>
+            <thead><tr><th>Item</th><th>Qtd.</th><th>Unitário</th><th>Subtotal</th></tr></thead>
+            <tbody>{res.itens.map((i) => (
+              <tr key={i.nome}><td>{i.nome}</td><td>{i.qtd} {i.un}</td><td>{brl(i.preco)}</td><td>{brl(i.qtd * i.preco)}</td></tr>
+            ))}</tbody>
+          </table></div>
+          <p>Materiais: {brl(res.materiais)}<br />Mão de obra: {brl(res.mao)}</p>
+          <h2>Total estimado: {brl(res.total)}</h2>
+          <p><small>Estimativa acadêmica com preços de exemplo e cálculo simplificado (não considera agrupamento
+            de circuitos nem temperatura). A execução deve ser validada por um profissional habilitado.</small></p>
+          <button type="button" onClick={() => window.print()}>Imprimir ou salvar em PDF</button>
+        </section>
+      )}
     </main>
   );
 }
