@@ -1,82 +1,103 @@
 import { NextResponse } from "next/server";
-import { GoogleGenAI } from "@google/genai";
 import { BathroomInput } from "@/types/budget";
 
-const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+function calcularMetragem(distanciaQdc: number, pontos: number) {
+  const base = Math.max(distanciaQdc || 8, 4) * 2 + pontos * 4;
+  return Math.ceil(base * 1.15);
+}
 
-const CANDIDATE_MODELS = [
-  "gemini-2.5-flash",
-  "gemini-2.5-flash-lite",
-  "gemini-2.0-flash",
-  "gemini-2.0-flash-lite",
-];
+function dimensionarBitolaChuveiro(potenciaWatts: number, tensao: number) {
+  const corrente = potenciaWatts / (tensao || 220);
+  if (corrente > 36) return { bitola: "10 mm²", disjuntor: "50A bipolar" };
+  if (corrente > 28) return { bitola: "6 mm²", disjuntor: "40A bipolar" };
+  return { bitola: "4 mm²", disjuntor: "32A bipolar" };
+}
 
 export async function POST(request: Request) {
   try {
-    const body: BathroomInput = await request.json();
+    const raw = (await request.json()) as Record<string, unknown>;
+    const body = raw as BathroomInput;
 
-    const prompt = `
-Você é um engenheiro e eletricista especialista em instalações elétricas residenciais no Brasil (NBR 5410).
-Analise os dados de troca de fiação de um BANHEIRO e gere um retorno técnico e comercial preciso para ajudar o eletricista a montar seu orçamento.
-
-Dados recebidos:
-${JSON.stringify(body, null, 2)}
-
-Regras obrigatórias:
-1. Calcule a metragem aproximada dos cabos considerando ida/volta, distância até o QDC e margem de segurança de 15% para pontas e curvas.
-2. Dimensione bitolas compatíveis com a tensão e a potência do chuveiro (ex.: circuito exclusivo para chuveiro elétrico) e lembre da importância de aterramento e dispositivo DR por ser área molhada.
-3. Considere o estado dos conduítes para definir a complexidade e o tempo estimado.
-4. Responda EXCLUSIVAMENTE em JSON válido, sem markdown, seguindo exatamente esta estrutura:
-{
-"levantamentoMateriais": {
-"cabos": ["item com bitola, cor sugerida e metragem"],
-"protecaoEComando": ["disjuntores, DR, interruptores e tomadas"],
-"consumiveis": ["fita isolante, conectores, guia/lubrificante se necessário"],
-"alertasTecnicos": ["pontos críticos de norma e segurança"]
-},
-"tempoEComplexidade": {
-"nivel": "Baixa | Média | Alta",
-"tempoEstimado": "faixa de horas ou diárias",
-"fatoresCriticos": ["motivos que impactam o tempo"]
-},
-"propostaOrcamento": {
-"resumoEscopo": "texto claro para apresentar ao cliente",
-"condicoesExecucao": ["etapas incluídas no serviço"],
-"ressalvasCliente": ["imprevistos não cobertos, como quebra de alvenaria por conduíte entupido"]
-}
-}
-`;
-
-    let lastError: unknown = null;
-
-    for (const model of CANDIDATE_MODELS) {
-      try {
-        const response = await ai.models.generateContent({
-          model,
-          contents: prompt,
-          config: {
-            responseMimeType: "application/json",
-          },
-        });
-
-        if (response.text) {
-          const parsedData = JSON.parse(response.text);
-          return NextResponse.json({ ...parsedData, modeloUtilizado: model });
-        }
-      } catch (err) {
-        lastError = err;
-      }
-    }
-
-    console.error("Todos os modelos falharam:", lastError);
-    return NextResponse.json(
-      { error: "Nenhum modelo disponível respondeu para esta chave." },
-      { status: 500 }
+    const tensao = Number(raw.tensao ?? raw.voltagem ?? 220) || 220;
+    const potencia = Number(raw.potenciaChuveiro ?? raw.potencia ?? 6800) || 6800;
+    const distancia = Number(raw.distanciaQdc ?? raw.distancia ?? 10) || 10;
+    const tomadas = Number(raw.tomadas ?? raw.tug ?? 1) || 1;
+    const luzes = Number(raw.pontosLuz ?? raw.iluminacao ?? 1) || 1;
+    const extrasCount = Array.isArray(raw.equipamentosExtras)
+      ? raw.equipamentosExtras.length
+      : 0;
+    const estadoConduites = String(
+      raw.estadoConduites ?? raw.conduites ?? "Livres e passáveis"
     );
+
+    const chuveiro = dimensionarBitolaChuveiro(potencia, tensao);
+    const metragemChuveiro = calcularMetragem(distancia, 1);
+    const metragemCircuitos = calcularMetragem(distancia, tomadas + luzes + extrasCount);
+
+    const obstruido = estadoConduites.toLowerCase().includes("obstru");
+    const nivel = obstruido ? "Alta" : extrasCount > 1 ? "Média" : "Baixa";
+    const tempoEstimado = obstruido
+      ? "1 a 2 diárias (8h a 16h)"
+      : nivel === "Média"
+        ? "6h a 10h (1 diária)"
+        : "4h a 6h";
+
+    const resultado = {
+      levantamentoMateriais: {
+        cabos: [
+          `Cabo flexível ${chuveiro.bitola} (fase e neutro) - ~${metragemChuveiro} m cada (inclui 15% de margem)`,
+          `Cabo flexível ${chuveiro.bitola} verde/amarelo (terra) - ~${metragemChuveiro} m (inclui 15% de margem)`,
+          `Cabo flexível 2,5 mm² (tomadas TUG e pontos de luz/retorno) - ~${metragemCircuitos} m (inclui 15% de margem)`,
+        ],
+        protecaoEComando: [
+          `Disjuntor termomagnético ${chuveiro.disjuntor} para circuito exclusivo do chuveiro (${potencia}W / ${tensao}V)`,
+          "Interruptor DR (30 mA) obrigatório para proteção contra choques em área molhada",
+          "Disjuntor monopolar de 16A ou 20A para tomadas e iluminação do banheiro",
+          `${tomadas} tomada(s) 2P+T e conjunto de interruptor compatível com os pontos previstos`,
+        ],
+        consumiveis: [
+          "Fita isolante antichama de boa qualidade e conectores de torção/wago",
+          "Sonda passa-fio e gel lubrificante para passagem de cabos nos conduítes",
+          "Abraçadeiras, anilhas de identificação e buchas/parafusos de fixação",
+        ],
+        alertasTecnicos: [
+          "Circuito exclusivo do QDC até o chuveiro conforme NBR 5410, sem emendas no percurso.",
+          "Aterramento contínuo e proteção DR são essenciais em área molhada e chuveiro elétrico.",
+          obstruido
+            ? "Conduítes obstruídos ou danificados exigem avaliação local antes de fechar valores de quebra de alvenaria."
+            : "Confirmar se o barramento e espaço livre no QDC suportam os novos disjuntores e DR.",
+        ],
+      },
+      tempoEComplexidade: {
+        nivel,
+        tempoEstimado,
+        fatoresCriticos: [
+          `Estado dos conduítes: ${estadoConduites}`,
+          `Distância estimada até o QDC: ${distancia} m`,
+          `Quantidade de pontos e extras: ${tomadas} tomada(s), ${luzes} ponto(s) de luz e ${extrasCount} equipamento(s) extra(s)`,
+        ],
+      },
+      propostaOrcamento: {
+        resumoEscopo: `Substituição completa da fiação do banheiro (${tensao}V, chuveiro de ${potencia}W), com dimensionamento conforme NBR 5410, margem de 15% nos cabos e previsão de proteção DR e aterramento.`,
+        condicoesExecucao: [
+          "Desligamento seguro e conferência de tensão antes do início dos serviços.",
+          "Passagem da nova fiação, ligação no QDC e testes de continuidade, polaridade e funcionamento.",
+          "Limpeza básica da área de trabalho ao final da instalação.",
+        ],
+        ressalvasCliente: [
+          "Não inclui quebra de piso/azulejo ou reconstrução de alvenaria caso haja conduíte totalmente esmagado/sem passagem.",
+          "Não inclui troca de quadro de distribuição antigo ou reforma estrutural fora do escopo combinado.",
+          "Materiais extras solicitados no decorrer da obra serão combinados à parte.",
+        ],
+      },
+      dadosRecebidos: body,
+    };
+
+    return NextResponse.json(resultado);
   } catch (error) {
     console.error("Erro ao gerar orçamento:", error);
     return NextResponse.json(
-      { error: "Não foi possível gerar o orçamento. Verifique a chave da API." },
+      { error: "Não foi possível processar os dados do orçamento." },
       { status: 500 }
     );
   }
